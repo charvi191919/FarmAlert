@@ -1,5 +1,4 @@
-from flask_sqlalchemy import SQLAlchemy
-from app import db
+from extensions import db
 from datetime import datetime
 
 class User(db.Model):

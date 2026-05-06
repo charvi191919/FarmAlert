@@ -1,6 +1,6 @@
 from flask import Blueprint, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
-from app import db
+from extensions import db
 from models.alert import Alert
 from models.user import User
 from models.notification_log import NotificationLog
@@ -12,7 +12,7 @@ dashboard_bp = Blueprint('dashboard', __name__)
 @dashboard_bp.route('/summary', methods=['GET'])
 @jwt_required()
 def get_dashboard_summary():
-    user_id = get_jwt_identity()
+    user_id = int(get_jwt_identity())
 
     # Alert statistics
     total_alerts = Alert.query.filter_by(user_id=user_id).count()
@@ -46,7 +46,7 @@ def get_dashboard_summary():
 @dashboard_bp.route('/activity', methods=['GET'])
 @jwt_required()
 def get_activity_feed():
-    user_id = get_jwt_identity()
+    user_id = int(get_jwt_identity())
     days = request.args.get('days', 30, type=int)
 
     since = date.today() - timedelta(days=days)

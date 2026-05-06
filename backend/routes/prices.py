@@ -1,14 +1,13 @@
 from flask import Blueprint, request, jsonify
-from flask_jwt_extended import jwt_required
-from app import db
+from extensions import db
 from models.price_cache import PriceCache
 from services.agmarknet_service import AgmarknetService
-from datetime import datetime, date, timedelta
+from datetime import date, timedelta
 
 prices_bp = Blueprint('prices', __name__)
 
-# Sample data for demo purposes (since actual Agmarknet API requires registration)
-SAMPLE_CROPS = [
+# Used only when the live API is unavailable and no cache exists yet.
+FALLBACK_CROPS = [
     'Wheat', 'Rice', 'Tomato', 'Onion', 'Potato', 'Gram', 'Moong', 'Masoor',
     'Mustard', 'Soybean', 'Cotton', 'Sugarcane', 'Maize', 'Bajra', 'Jowar',
     'Groundnut', 'Turmeric', 'Chilli', 'Garlic', 'Cauliflower', 'Brinjal',
@@ -16,13 +15,13 @@ SAMPLE_CROPS = [
     'Apple', 'Orange', 'Pomegranate', 'Grapes', 'Watermelon'
 ]
 
-SAMPLE_STATES = [
+FALLBACK_STATES = [
     'Maharashtra', 'Karnataka', 'Punjab', 'Haryana', 'Uttar Pradesh',
     'Madhya Pradesh', 'Rajasthan', 'Gujarat', 'Andhra Pradesh', 'Telangana',
     'Tamil Nadu', 'Bihar', 'West Bengal', 'Odisha', 'Chhattisgarh'
 ]
 
-SAMPLE_MANDIS = {
+FALLBACK_MANDIS = {
     'Maharashtra': ['Pune', 'Mumbai', 'Nashik', 'Nagpur', 'Aurangabad'],
     'Karnataka': ['Bangalore', 'Mysore', 'Hubli', 'Mangalore', 'Belgaum'],
     'Punjab': ['Ludhiana', 'Amritsar', 'Jalandhar', 'Patiala', 'Bathinda'],
@@ -40,28 +39,16 @@ SAMPLE_MANDIS = {
     'Chhattisgarh': ['Raipur', 'Bhilai', 'Bilaspur', 'Korba']
 }
 
-@prices_bp.route('/crops', methods=['GET'])
-def get_crops():
-    return jsonify({'crops': sorted(SAMPLE_CROPS)}), 200
 
-@prices_bp.route('/states', methods=['GET'])
-def get_states():
-    return jsonify({'states': sorted(SAMPLE_STATES)}), 200
+def _positive_int(value, default, maximum=10000):
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(parsed, maximum))
 
-@prices_bp.route('/mandis', methods=['GET'])
-def get_mandis():
-    state = request.args.get('state', '')
-    if state and state in SAMPLE_MANDIS:
-        return jsonify({'mandis': SAMPLE_MANDIS[state]}), 200
-    return jsonify({'mandis': []}), 200
 
-@prices_bp.route('/current', methods=['GET'])
-def get_current_prices():
-    crop = request.args.get('crop', '')
-    state = request.args.get('state', '')
-    mandi = request.args.get('mandi', '')
-
-    # Try to get from cache first
+def _cache_query(crop=None, state=None, mandi=None, days=30):
     query = PriceCache.query
 
     if crop:
@@ -71,92 +58,177 @@ def get_current_prices():
     if mandi:
         query = query.filter(PriceCache.mandi_name.ilike(f'%{mandi}%'))
 
-    # Get latest prices (last 7 days)
-    week_ago = date.today() - timedelta(days=7)
-    query = query.filter(PriceCache.price_date >= week_ago)
-    query = query.order_by(PriceCache.price_date.desc())
+    since = date.today() - timedelta(days=days)
+    return query.filter(PriceCache.price_date >= since)
 
-    prices = query.limit(50).all()
 
-    if prices:
-        return jsonify({
-            'prices': [p.to_dict() for p in prices],
-            'source': 'cache'
-        }), 200
+def _metadata(result):
+    return {
+        'source': result.get('source'),
+        'using_sample_key': result.get('using_sample_key', False),
+        'api_updated_at': result.get('api_updated_at'),
+        'total': result.get('total', 0),
+        'count': result.get('count', 0),
+        'limit': result.get('limit'),
+        'offset': result.get('offset'),
+    }
 
-    # Generate demo data if no cache
-    demo_prices = generate_demo_prices(crop, state, mandi)
+
+def _cache_values(column, state=None):
+    query = db.session.query(column).distinct()
+    if state:
+        query = query.filter(PriceCache.state.ilike(state))
+
+    return sorted({value for (value,) in query.all() if value})
+
+
+@prices_bp.route('/crops', methods=['GET'])
+def get_crops():
+    result = AgmarknetService.fetch_reference_values('commodity')
+    crops = result.get('values', []) if result.get('ok') else []
+    source = result.get('source')
+
+    if not crops:
+        crops = _cache_values(PriceCache.crop_name)
+        source = 'cache' if crops else 'fallback'
+
+    if not crops:
+        crops = sorted(FALLBACK_CROPS)
 
     return jsonify({
-        'prices': demo_prices,
-        'source': 'demo',
-        'note': 'These are simulated prices for demonstration. Connect to Agmarknet API for real data.'
+        'crops': crops,
+        'source': source,
+        'using_sample_key': result.get('using_sample_key', False),
+        'api_updated_at': result.get('api_updated_at'),
+        'note': result.get('error') if not result.get('ok') else None
     }), 200
+
+
+@prices_bp.route('/states', methods=['GET'])
+def get_states():
+    result = AgmarknetService.fetch_reference_values('state')
+    states = result.get('values', []) if result.get('ok') else []
+    source = result.get('source')
+
+    if not states:
+        states = _cache_values(PriceCache.state)
+        source = 'cache' if states else 'fallback'
+
+    if not states:
+        states = sorted(FALLBACK_STATES)
+
+    return jsonify({
+        'states': states,
+        'source': source,
+        'using_sample_key': result.get('using_sample_key', False),
+        'api_updated_at': result.get('api_updated_at'),
+        'note': result.get('error') if not result.get('ok') else None
+    }), 200
+
+
+@prices_bp.route('/mandis', methods=['GET'])
+def get_mandis():
+    state = request.args.get('state', '').strip()
+    result = AgmarknetService.fetch_reference_values('market', filters={'state': state} if state else {})
+    mandis = result.get('values', []) if result.get('ok') else []
+    source = result.get('source')
+
+    if not mandis:
+        mandis = _cache_values(PriceCache.mandi_name, state=state)
+        source = 'cache' if mandis else 'fallback'
+
+    if not mandis and state in FALLBACK_MANDIS:
+        mandis = FALLBACK_MANDIS[state]
+
+    return jsonify({
+        'mandis': mandis,
+        'source': source,
+        'using_sample_key': result.get('using_sample_key', False),
+        'api_updated_at': result.get('api_updated_at'),
+        'note': result.get('error') if not result.get('ok') else None
+    }), 200
+
+
+@prices_bp.route('/current', methods=['GET'])
+def get_current_prices():
+    crop = request.args.get('crop', '').strip()
+    state = request.args.get('state', '').strip()
+    mandi = request.args.get('mandi', '').strip()
+    limit = _positive_int(request.args.get('limit'), 50, maximum=500)
+    try:
+        offset = int(request.args.get('offset', 0))
+    except (TypeError, ValueError):
+        offset = 0
+
+    live_result = AgmarknetService.fetch_live_prices(
+        commodity=crop or None,
+        state=state or None,
+        market=mandi or None,
+        limit=limit,
+        offset=max(0, min(offset, 100000))
+    )
+
+    if live_result.get('ok'):
+        return jsonify({
+            'prices': [price.to_dict() for price in live_result.get('prices', [])],
+            **_metadata(live_result),
+            'note': (
+                'Using the public sample data.gov.in key, so results are real but limited. '
+                'Set AGMARKNET_API_KEY in backend/.env for full results.'
+                if live_result.get('using_sample_key') else None
+            )
+        }), 200
+
+    cached_prices = (
+        _cache_query(crop=crop, state=state, mandi=mandi, days=30)
+        .order_by(PriceCache.price_date.desc(), PriceCache.fetched_at.desc())
+        .limit(limit)
+        .all()
+    )
+
+    return jsonify({
+        'prices': [price.to_dict() for price in cached_prices],
+        'source': 'cache' if cached_prices else 'unavailable',
+        'count': len(cached_prices),
+        'live_error': live_result.get('error'),
+        'note': 'Live Agmarknet fetch failed; showing cached data.' if cached_prices else 'Live Agmarknet fetch failed and no cached data was found.'
+    }), 200
+
 
 @prices_bp.route('/trends', methods=['GET'])
 def get_price_trends():
-    crop = request.args.get('crop', '')
-    mandi = request.args.get('mandi', '')
-    days = int(request.args.get('days', 30))
+    crop = request.args.get('crop', '').strip()
+    mandi = request.args.get('mandi', '').strip()
+    days = _positive_int(request.args.get('days'), 30, maximum=365)
 
     if not crop or not mandi:
         return jsonify({'error': 'Crop and mandi are required'}), 400
 
-    # Generate trend data
-    trends = generate_trend_data(crop, mandi, days)
+    prices = (
+        _cache_query(crop=crop, mandi=mandi, days=days)
+        .order_by(PriceCache.price_date.asc())
+        .all()
+    )
+
+    trends = [
+        {
+            'date': price.price_date.isoformat(),
+            'min_price': price.min_price,
+            'max_price': price.max_price,
+            'modal_price': price.modal_price,
+            'arrival_quantity': price.arrival_quantity
+        }
+        for price in prices
+    ]
 
     return jsonify({
         'crop': crop,
         'mandi': mandi,
         'days': days,
         'trends': trends,
+        'source': 'cache',
         'average': sum(t['modal_price'] for t in trends) / len(trends) if trends else 0,
         'highest': max(t['modal_price'] for t in trends) if trends else 0,
-        'lowest': min(t['modal_price'] for t in trends) if trends else 0
+        'lowest': min(t['modal_price'] for t in trends) if trends else 0,
+        'note': None if trends else 'No cached real-price history yet. Search this market over time to build trend data.'
     }), 200
-
-def generate_demo_prices(crop, state, mandi):
-    import random
-    prices = []
-
-    target_crops = [crop] if crop else random.sample(SAMPLE_CROPS, 5)
-    target_states = [state] if state else random.sample(SAMPLE_STATES, 3)
-
-    for c in target_crops:
-        for s in target_states:
-            mandis = [mandi] if mandi else SAMPLE_MANDIS.get(s, ['Main Market'])[:2]
-            for m in mandis:
-                base_price = random.randint(800, 5000)
-                prices.append({
-                    'crop_name': c,
-                    'state': s,
-                    'mandi_name': m,
-                    'min_price': base_price - random.randint(50, 200),
-                    'max_price': base_price + random.randint(100, 300),
-                    'modal_price': base_price,
-                    'arrival_quantity': random.randint(100, 5000),
-                    'price_date': date.today().isoformat(),
-                    'fetched_at': datetime.now().isoformat()
-                })
-
-    return prices
-
-def generate_trend_data(crop, mandi, days):
-    import random
-    trends = []
-    base_price = random.randint(1000, 4000)
-
-    for i in range(days):
-        price_date = date.today() - timedelta(days=i)
-        variation = random.randint(-100, 100)
-        modal = base_price + variation + (i * random.randint(-5, 5))
-
-        trends.append({
-            'date': price_date.isoformat(),
-            'min_price': modal - random.randint(50, 150),
-            'max_price': modal + random.randint(100, 250),
-            'modal_price': max(100, modal),
-            'arrival_quantity': random.randint(200, 3000)
-        })
-
-    return list(reversed(trends))
