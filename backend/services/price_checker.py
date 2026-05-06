@@ -1,11 +1,10 @@
-from app import db
+from extensions import db
 from models.alert import Alert
 from models.price_cache import PriceCache
 from models.user import User
 from services.notification_service import NotificationService
 from services.agmarknet_service import AgmarknetService
 from datetime import datetime, date, timedelta
-import random
 
 notification_service = NotificationService()
 
@@ -39,9 +38,8 @@ def check_single_alert(alert):
         PriceCache.mandi_name.ilike(f'%{alert.mandi_name}%')
     ).order_by(PriceCache.price_date.desc()).first()
 
-    # If no cached price, try to fetch or use simulated
+    # If no cached price exists, fetch the live Agmarknet/data.gov.in feed.
     if not latest_price:
-        # Try Agmarknet API
         prices = AgmarknetService.fetch_prices(
             commodity=alert.crop_name,
             state=alert.state,
@@ -50,9 +48,10 @@ def check_single_alert(alert):
 
         if prices:
             latest_price = prices[0]
-        else:
-            # Simulate price for demo
-            latest_price = simulate_price(alert)
+
+    if not latest_price:
+        print(f"No real market price found for alert {alert.id}: {alert.crop_name} / {alert.mandi_name}")
+        return
 
     current_modal = latest_price.modal_price
 
@@ -126,24 +125,3 @@ def check_expired_alerts():
         )
 
         print(f"Alert {alert.id} expired. Nearest miss: {alert.highest_price_seen}")
-
-def simulate_price(alert):
-    """Generate a simulated price for demo purposes"""
-    import random
-
-    base = random.randint(1000, 4000)
-    price = PriceCache(
-        crop_name=alert.crop_name,
-        mandi_name=alert.mandi_name,
-        state=alert.state,
-        min_price=base - random.randint(50, 200),
-        max_price=base + random.randint(100, 300),
-        modal_price=base,
-        arrival_quantity=random.randint(100, 2000),
-        price_date=date.today()
-    )
-
-    db.session.add(price)
-    db.session.commit()
-
-    return price

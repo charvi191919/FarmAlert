@@ -1,6 +1,6 @@
 from twilio.rest import Client
 import requests
-from app import db
+from extensions import db
 from models.notification_log import NotificationLog
 from models.user import User
 from models.alert import Alert
@@ -11,9 +11,12 @@ class NotificationService:
         self.twilio_client = None
         if Config.TWILIO_ACCOUNT_SID and Config.TWILIO_AUTH_TOKEN:
             self.twilio_client = Client(Config.TWILIO_ACCOUNT_SID, Config.TWILIO_AUTH_TOKEN)
+        
+        # Fast2SMS API
+        self.fast2sms_api_key = getattr(Config, 'FAST2SMS_API_KEY', None)
 
     def send_sms(self, to_phone, message, alert_id=None, user_id=None, notification_type='general'):
-        """Send SMS via Twilio"""
+        """Send SMS via Fast2SMS (preferred) or Twilio"""
         log = NotificationLog(
             alert_id=alert_id,
             user_id=user_id,
@@ -22,14 +25,67 @@ class NotificationService:
             message_content=message
         )
 
-        if not self.twilio_client or not Config.TWILIO_PHONE_NUMBER:
+        # Try Fast2SMS first (FREE option)
+        if self.fast2sms_api_key:
+            return self._send_sms_fast2sms(to_phone, message, log)
+        
+        # Fallback to Twilio
+        if self.twilio_client and Config.TWILIO_PHONE_NUMBER:
+            return self._send_sms_twilio(to_phone, message, log)
+        
+        # No SMS provider configured - simulate
+        log.status = 'failed'
+        log.error_message = 'No SMS provider configured (Fast2SMS or Twilio)'
+        db.session.add(log)
+        db.session.commit()
+        print(f"[SIMULATED SMS] To: {to_phone}\nMessage: {message}")
+        return {'success': False, 'simulated': True, 'message': 'No SMS provider configured - message logged'}
+
+    def _send_sms_fast2sms(self, to_phone, message, log):
+        """Send SMS via Fast2SMS API"""
+        try:
+            headers = {
+                'authorization': self.fast2sms_api_key,
+                'Content-Type': 'application/json'
+            }
+            payload = {
+                'route': 'q',  # Quality route
+                'message': message[:160],  # SMS limit
+                'numbers': to_phone.replace('+', '')  # Remove + prefix
+            }
+            
+            response = requests.post(
+                'https://www.fast2sms.com/dev/bulkV2',
+                headers=headers,
+                json=payload,
+                timeout=10
+            )
+            
+            if response.status_code == 200:
+                result = response.json()
+                if result.get('return'):  # return=true means success
+                    log.status = 'sent'
+                    db.session.add(log)
+                    db.session.commit()
+                    print(f"✅ Fast2SMS sent to {to_phone}")
+                    return {'success': True, 'provider': 'fast2sms'}
+            
             log.status = 'failed'
-            log.error_message = 'Twilio not configured'
+            log.error_message = f"Fast2SMS error: {response.text}"
             db.session.add(log)
             db.session.commit()
-            print(f"[SIMULATED SMS] To: {to_phone}\nMessage: {message}")
-            return {'success': False, 'simulated': True, 'message': 'Twilio not configured - message logged'}
+            return {'success': False, 'error': response.text}
+            
+        except Exception as e:
+            log.status = 'failed'
+            log.error_message = str(e)
+            db.session.add(log)
+            db.session.commit()
+            print(f"❌ Fast2SMS failed: {str(e)}")
+            return {'success': False, 'error': str(e)}
 
+    def _send_sms_twilio(self, to_phone, message, log):
+        """Send SMS via Twilio"""
         try:
             message_obj = self.twilio_client.messages.create(
                 body=message,
@@ -39,17 +95,25 @@ class NotificationService:
             log.status = 'sent'
             db.session.add(log)
             db.session.commit()
-            return {'success': True, 'sid': message_obj.sid}
+            print(f"✅ Twilio sent to {to_phone}")
+            return {'success': True, 'sid': message_obj.sid, 'provider': 'twilio'}
 
         except Exception as e:
             log.status = 'failed'
             log.error_message = str(e)
             db.session.add(log)
             db.session.commit()
+            print(f"❌ Twilio failed: {str(e)}")
             return {'success': False, 'error': str(e)}
 
     def send_email(self, to_email, subject, message, alert_id=None, user_id=None, notification_type='general'):
-        """Send email via EmailJS (server-side simulation)"""
+        """Send email via EmailJS API"""
+        # For test emails, if alert_id and user_id are not provided, use dummy values
+        if alert_id is None or user_id is None:
+            # Use dummy IDs for test emails (-1 indicates test)
+            alert_id = alert_id or -1
+            user_id = user_id or -1
+        
         log = NotificationLog(
             alert_id=alert_id,
             user_id=user_id,
@@ -58,14 +122,63 @@ class NotificationService:
             message_content=f"Subject: {subject}\n\n{message}"
         )
 
-        # EmailJS is typically client-side, so we simulate here
-        # In production, use SMTP or a server-side email service
-        log.status = 'sent'
-        db.session.add(log)
-        db.session.commit()
+        # Try to send via EmailJS API
+        try:
+            return self._send_email_emailjs(to_email, subject, message, log)
+        except Exception as e:
+            log.status = 'failed'
+            log.error_message = str(e)
+            db.session.add(log)
+            db.session.commit()
+            print(f"❌ Email failed: {str(e)}")
+            return {'success': False, 'error': str(e)}
 
-        print(f"[SIMULATED EMAIL] To: {to_email}\nSubject: {subject}\nMessage: {message}")
-        return {'success': True, 'simulated': True, 'message': 'Email logged (configure SMTP for production)'}
+    def _send_email_emailjs(self, to_email, subject, message, log):
+        """Send email via EmailJS REST API"""
+        try:
+            # EmailJS REST API endpoint
+            emailjs_url = 'https://api.emailjs.com/api/v1.0/email/send'
+            
+            # Prepare email data for EmailJS
+            email_data = {
+                'service_id': Config.EMAILJS_SERVICE_ID,
+                'template_id': Config.EMAILJS_TEMPLATE_ID,
+                'user_id': Config.EMAILJS_USER_ID,
+                'template_params': {
+                    'to_email': to_email,
+                    'subject': subject,
+                    'message': message
+                }
+            }
+            
+            # Send request to EmailJS
+            response = requests.post(
+                emailjs_url,
+                json=email_data,
+                timeout=10,
+                headers={'Content-Type': 'application/json'}
+            )
+            
+            # Check if request was successful
+            if response.status_code == 200:
+                log.status = 'sent'
+                db.session.add(log)
+                db.session.commit()
+                print(f"✅ Email sent via EmailJS to {to_email}")
+                return {'success': True, 'provider': 'emailjs'}
+            else:
+                log.status = 'failed'
+                log.error_message = f"EmailJS error: {response.text}"
+                db.session.add(log)
+                db.session.commit()
+                return {'success': False, 'error': response.text}
+                
+        except Exception as e:
+            log.status = 'failed'
+            log.error_message = str(e)
+            db.session.add(log)
+            db.session.commit()
+            return {'success': False, 'error': str(e)}
 
     def send_target_reached_alert(self, alert, current_price):
         """Send notification when target price is reached"""

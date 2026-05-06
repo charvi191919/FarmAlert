@@ -1,9 +1,7 @@
 import React, { createContext, useState, useContext, useEffect } from 'react';
-import axios from 'axios';
+import { authAPI } from '../services/api';
 
 const AuthContext = createContext(null);
-
-const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
@@ -12,7 +10,6 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     if (token) {
-      axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
       fetchProfile();
     } else {
       setLoading(false);
@@ -21,7 +18,7 @@ export const AuthProvider = ({ children }) => {
 
   const fetchProfile = async () => {
     try {
-      const response = await axios.get(`${API_URL}/auth/profile`);
+      const response = await authAPI.getProfile();
       setUser(response.data.user);
     } catch (error) {
       console.error('Failed to fetch profile:', error);
@@ -32,25 +29,23 @@ export const AuthProvider = ({ children }) => {
   };
 
   const login = async (phone, password) => {
-    const response = await axios.post(`${API_URL}/auth/login`, { phone, password });
+    const response = await authAPI.login(phone, password);
     const { token: newToken, user: userData } = response.data;
 
     localStorage.setItem('token', newToken);
     setToken(newToken);
     setUser(userData);
-    axios.defaults.headers.common['Authorization'] = `Bearer ${newToken}`;
 
     return userData;
   };
 
   const register = async (userData) => {
-    const response = await axios.post(`${API_URL}/auth/register`, userData);
+    const response = await authAPI.register(userData);
     const { token: newToken, user: newUser } = response.data;
 
     localStorage.setItem('token', newToken);
     setToken(newToken);
     setUser(newUser);
-    axios.defaults.headers.common['Authorization'] = `Bearer ${newToken}`;
 
     return newUser;
   };
@@ -59,11 +54,10 @@ export const AuthProvider = ({ children }) => {
     localStorage.removeItem('token');
     setToken(null);
     setUser(null);
-    delete axios.defaults.headers.common['Authorization'];
   };
 
   const updateProfile = async (data) => {
-    const response = await axios.put(`${API_URL}/auth/profile`, data);
+    const response = await authAPI.updateProfile(data);
     setUser(response.data.user);
     return response.data.user;
   };

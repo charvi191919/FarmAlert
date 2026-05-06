@@ -1,16 +1,14 @@
-from flask import Flask
+from flask import Flask, jsonify
 from flask_cors import CORS
-from flask_sqlalchemy import SQLAlchemy
-from flask_jwt_extended import JWTManager
-from flask_bcrypt import Bcrypt
 from config import Config
+from extensions import db, jwt, bcrypt
 from apscheduler.schedulers.background import BackgroundScheduler
 import atexit
+from dotenv import load_dotenv
+import os
 
-# Initialize extensions
-db = SQLAlchemy()
-jwt = JWTManager()
-bcrypt = Bcrypt()
+# Load environment variables from .env file
+load_dotenv()
 
 def create_app():
     app = Flask(__name__)
@@ -21,6 +19,27 @@ def create_app():
     jwt.init_app(app)
     bcrypt.init_app(app)
     CORS(app, resources={r"/api/*": {"origins": "*"}})
+
+    # JWT error handlers
+    @jwt.invalid_token_loader
+    def invalid_token_callback(error):
+        print(f"❌ JWT Invalid Token Error: {error}")
+        return jsonify({'error': f'Invalid token: {error}'}), 401
+
+    @jwt.unauthorized_loader
+    def missing_token_callback(error):
+        print(f"❌ JWT Missing Token Error: {error}")
+        return jsonify({'error': f'Missing or malformed token: {error}'}), 401
+
+    @jwt.expired_token_loader
+    def expired_token_callback(jwt_header, jwt_data):
+        print(f"❌ JWT Expired Token")
+        return jsonify({'error': 'Token has expired'}), 401
+
+    @jwt.revoked_token_loader
+    def revoked_token_callback(jwt_header, jwt_data):
+        print(f"❌ JWT Revoked Token")
+        return jsonify({'error': 'Token has been revoked'}), 401
 
     # Register blueprints
     from routes.auth import auth_bp

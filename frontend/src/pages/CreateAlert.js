@@ -43,10 +43,8 @@ const CreateAlert = () => {
 
   const fetchOptions = async () => {
     try {
-      const [cropsRes, statesRes] = await Promise.all([
-        priceAPI.getCrops(),
-        priceAPI.getStates()
-      ]);
+      const cropsRes = await priceAPI.getCrops();
+      const statesRes = await priceAPI.getStates();
       setCrops(cropsRes.data.crops);
       setStates(statesRes.data.states);
     } catch (error) {

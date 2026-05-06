@@ -1,6 +1,6 @@
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
-from app import db
+from extensions import db
 from models.alert import Alert
 from models.user import User
 from datetime import datetime, date
@@ -10,7 +10,7 @@ alerts_bp = Blueprint('alerts', __name__)
 @alerts_bp.route('/', methods=['GET'])
 @jwt_required()
 def get_alerts():
-    user_id = get_jwt_identity()
+    user_id = int(get_jwt_identity())
     status = request.args.get('status', 'all')
 
     query = Alert.query.filter_by(user_id=user_id)
@@ -28,7 +28,7 @@ def get_alerts():
 @alerts_bp.route('/', methods=['POST'])
 @jwt_required()
 def create_alert():
-    user_id = get_jwt_identity()
+    user_id = int(get_jwt_identity())
     data = request.get_json()
 
     # Validation
@@ -66,7 +66,7 @@ def create_alert():
 @alerts_bp.route('/<int:alert_id>', methods=['GET'])
 @jwt_required()
 def get_alert(alert_id):
-    user_id = get_jwt_identity()
+    user_id = int(get_jwt_identity())
     alert = Alert.query.filter_by(id=alert_id, user_id=user_id).first()
 
     if not alert:
@@ -77,7 +77,7 @@ def get_alert(alert_id):
 @alerts_bp.route('/<int:alert_id>', methods=['PUT'])
 @jwt_required()
 def update_alert(alert_id):
-    user_id = get_jwt_identity()
+    user_id = int(get_jwt_identity())
     alert = Alert.query.filter_by(id=alert_id, user_id=user_id).first()
 
     if not alert:
@@ -113,7 +113,7 @@ def update_alert(alert_id):
 @alerts_bp.route('/<int:alert_id>', methods=['DELETE'])
 @jwt_required()
 def delete_alert(alert_id):
-    user_id = get_jwt_identity()
+    user_id = int(get_jwt_identity())
     alert = Alert.query.filter_by(id=alert_id, user_id=user_id).first()
 
     if not alert:
@@ -127,7 +127,7 @@ def delete_alert(alert_id):
 @alerts_bp.route('/<int:alert_id>/pause', methods=['POST'])
 @jwt_required()
 def pause_alert(alert_id):
-    user_id = get_jwt_identity()
+    user_id = int(get_jwt_identity())
     alert = Alert.query.filter_by(id=alert_id, user_id=user_id).first()
 
     if not alert:
@@ -147,7 +147,7 @@ def pause_alert(alert_id):
 @alerts_bp.route('/<int:alert_id>/resume', methods=['POST'])
 @jwt_required()
 def resume_alert(alert_id):
-    user_id = get_jwt_identity()
+    user_id = int(get_jwt_identity())
     alert = Alert.query.filter_by(id=alert_id, user_id=user_id).first()
 
     if not alert:
@@ -171,7 +171,7 @@ def resume_alert(alert_id):
 @alerts_bp.route('/stats', methods=['GET'])
 @jwt_required()
 def get_alert_stats():
-    user_id = get_jwt_identity()
+    user_id = int(get_jwt_identity())
 
     total = Alert.query.filter_by(user_id=user_id).count()
     active = Alert.query.filter_by(user_id=user_id, status='active').count()
